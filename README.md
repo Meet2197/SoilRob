@@ -410,13 +410,21 @@ that ID, or supplied as a local `image_path` in the sensor record.
 
 | Method   | Endpoint                      | Description                                 |
 | -------- | ----------------------------- | ------------------------------------------- |
-| `POST` | `/ingest/thermal/{site_id}` | Ingest a raw thermal reading for a site     |
-| `POST` | `/ingest/lidar/{site_id}`   | Ingest a raw LiDAR CAN reading for a site   |
+| `GET`  | `/ui/dashboard`             | Open the workflow readiness and saved-trial dashboard |
+| `GET`  | `/dashboard/data`           | Read archive, QA-trial, and live-buffer summaries |
 | `GET`  | `/fused/latest`             | Get the most recent fused, QA-passed record |
 | `GET`  | `/fused/history?n=100`      | Get the last`n` fused records             |
 | `GET`  | `/qa/summary?n=50`          | Get the last`n` QA check reports          |
 | `GET`  | `/health`                   | Health check                                |
 | `POST` | `/api/fusion/synchronize/{site_id}` | Match stored thermal and HSI records and archive fused JSON |
+
+The dashboard derives trial totals from the existing per-site fusion CSVs and QA
+logs, and shows the implementation status of each BPMN lane. It currently reports
+four lanes as incomplete: sensor injection (LiDAR is missing), per-site ingest APIs,
+live timeout/QA handling for unmatched stored records, and coordinate reprojection.
+Thermal/HSI acquisition, field/unit harmonization, QA quarantine for live fused
+pairs, and the fused consumer API are present. The `/ingest/...` routes shown in
+the original BPMN are not implemented yet.
 
 Historical fusion reads the configured thermal and HSI `temporary_dir` folders and writes `fused_records.json` under `fusion.archive_dir/{site_id}` (default: `data/fused_archive/{site_id}`). Records are paired once each when their timestamps are within `fusion.time_tolerance_s`.
 
