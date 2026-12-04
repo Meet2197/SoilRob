@@ -236,6 +236,7 @@ def main() -> None:
     logger.info("=" * 60)
 
     pollers = []
+    engine = None
 
     try:
         # ----------------------------------------------------
@@ -251,6 +252,7 @@ def main() -> None:
         logger.info("Initializing FusionEngine...")
 
         engine = FusionEngine(config)
+        engine.start_unmatched_timeout_worker()
 
         # Inject engine into FastAPI module
         unified_api.engine = engine
@@ -313,6 +315,8 @@ def main() -> None:
 
     finally:
         stop_pollers(pollers)
+        if engine is not None:
+            engine.stop_unmatched_timeout_worker()
 
         logger.info("=" * 60)
         logger.info("SoilRob stopped.")

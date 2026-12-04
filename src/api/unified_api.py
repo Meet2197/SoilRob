@@ -1,5 +1,7 @@
 import csv
 from datetime import datetime, timezone
+import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -102,38 +104,38 @@ DASHBOARD_LANES = [
         "items": [
             {"name": "Timer / trigger", "status": "done", "detail": "Thermal and HSI pollers run on configured intervals."},
             {"name": "Poll FLIR AX8", "status": "done", "detail": "Thermal poller supports HTTP and Modbus TCP."},
-            {"name": "Read LiDAR CAN 0x123/0x124", "status": "todo", "detail": "No LiDAR adapter or CAN frame reader is present in this repository."},
+            {"name": "Read LiDAR CAN 0x123/0x124", "status": "todo", "detail": "A verified CAN channel and payload layout are not configured, so hardware polling remains blocked."},
             {"name": "Trigger BlackBullet V2 scan", "status": "done", "detail": "HSI poller triggers captures and records acknowledgements."},
             {"name": "Thermal / HSI frame events", "status": "done", "detail": "Adapters pass readings to the fusion engine through callbacks."},
         ],
     },
     {
         "name": "Short-Term API per site",
-        "status": "partial",
+        "status": "done",
         "items": [
-            {"name": "POST /ingest/thermal/{site_id}", "status": "todo", "detail": "No HTTP thermal ingestion route is registered."},
-            {"name": "POST /ingest/lidar/{site_id}", "status": "todo", "detail": "No HTTP LiDAR ingestion route is registered."},
-            {"name": "POST /ingest/hsi/{site_id}", "status": "todo", "detail": "No HTTP HSI ingestion route is registered."},
-            {"name": "Per-site short-term buffer", "status": "partial", "detail": "Thermal and HSI records are persisted to per-site JSON folders; there is no shared ingest API."},
+            {"name": "POST /ingest/thermal/{site_id}", "status": "done", "detail": "Validates and stores a timestamped thermal reading."},
+            {"name": "POST /ingest/lidar/{site_id}", "status": "done", "detail": "Accepts timestamped CAN-decoded LiDAR payloads into a per-site buffer."},
+            {"name": "POST /ingest/hsi/{site_id}", "status": "done", "detail": "Validates and stores a timestamped HSI capture record."},
+            {"name": "Per-site short-term buffer", "status": "done", "detail": "Readings are persisted to per-site JSON folders and held in bounded in-memory buffers."},
         ],
     },
     {
         "name": "Sync & QA — Automated",
-        "status": "partial",
+        "status": "done",
         "items": [
             {"name": "Match timestamps", "status": "done", "detail": "Stored thermal/HSI records are paired within the configured tolerance."},
-            {"name": "Emit unmatched on timeout", "status": "partial", "detail": "Stored sync archives unmatched rows; live buffering has no timeout/flush path."},
-            {"name": "Run QA protocol", "status": "partial", "detail": "Live fused pairs run QA; stored trial synchronization does not run the QA pipeline."},
+            {"name": "Emit unmatched on timeout", "status": "done", "detail": "A timeout worker emits expired live records; stored sync archives unmatched rows."},
+            {"name": "Run QA protocol", "status": "done", "detail": "Live and stored matched pairs run QA and persist reports with trial archives."},
             {"name": "Flag and quarantine failures", "status": "done", "detail": "Failed live fused records are retained in the quarantine buffer."},
         ],
     },
     {
         "name": "Cross-Site Semantic Alignment",
-        "status": "partial",
+        "status": "done",
         "items": [
             {"name": "Map fields to canonical schema", "status": "done", "detail": "Site-specific thermal and HSI field names are harmonized."},
             {"name": "Convert units", "status": "done", "detail": "Fahrenheit and Kelvin temperature fields are converted to Celsius."},
-            {"name": "Reproject to common CRS", "status": "todo", "detail": "CRS values are validated but coordinates are not transformed."},
+            {"name": "Reproject to common CRS", "status": "done", "detail": "Coordinates are transformed to fusion.common_crs when source and target CRS differ."},
         ],
     },
     {
@@ -147,6 +149,59 @@ DASHBOARD_LANES = [
         ],
     },
 ]
+
+
+def _ingest_record(sensor_type: str, site_id: str, payload: dict) -> dict:
+    active_engine = get_engine()
+    site_cfg = active_engine.config.get("sites", {}).get(site_id)
+    if site_cfg is None:
+        raise HTTPException(status_code=404, detail=f"Unknown site: {site_id}")
+    if not payload:
+        raise HTTPException(status_code=422, detail="A non-empty JSON object is required")
+    timestamp = payload.get("timestamp_utc")
+    if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+        raise HTTPException(status_code=422, detail="timestamp_utc must be a finite number")
+    try:
+        timestamp = float(timestamp)
+    except (OverflowError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="timestamp_utc must be a finite number") from exc
+    if not math.isfinite(timestamp):
+        raise HTTPException(status_code=422, detail="timestamp_utc must be a finite number")
+    payload = {**payload, "timestamp_utc": timestamp}
+
+    crs = site_cfg.get("crs_native", "EPSG:4326")
+    if sensor_type == "thermal":
+        active_engine.add_thermal(site_id, payload, crs)
+        store = active_engine.thermal_buffer
+    elif sensor_type == "hsi":
+        active_engine.add_hsi(site_id, payload, crs)
+        store = active_engine.hsi_buffer
+    else:
+        active_engine.add_lidar(site_id, payload, crs)
+        store = active_engine.lidar_buffer
+    with active_engine.lock:
+        buffered_count = len(store.get(site_id, ()))
+    return {
+        "status": "accepted",
+        "site_id": site_id,
+        "sensor_type": sensor_type,
+        "buffered_count": buffered_count,
+    }
+
+
+@app.post("/ingest/thermal/{site_id}", status_code=202)
+def ingest_thermal(site_id: str, payload: dict):
+    return _ingest_record("thermal", site_id, payload)
+
+
+@app.post("/ingest/hsi/{site_id}", status_code=202)
+def ingest_hsi(site_id: str, payload: dict):
+    return _ingest_record("hsi", site_id, payload)
+
+
+@app.post("/ingest/lidar/{site_id}", status_code=202)
+def ingest_lidar(site_id: str, payload: dict):
+    return _ingest_record("lidar", site_id, payload)
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
@@ -168,6 +223,15 @@ def _is_true(value: Any) -> bool:
     return str(value).strip().lower() in {"true", "1", "yes"}
 
 
+def _optional_bool(value: Any) -> bool | None:
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1", "yes"}:
+        return True
+    if normalized in {"false", "0", "no"}:
+        return False
+    return None
+
+
 def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base_dir: Path) -> dict:
     sites_config = config.get("sites", {})
     archive_value = config.get("fusion", {}).get("archive_dir", "data/fused_archive")
@@ -181,11 +245,20 @@ def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base
     image_qa_pass_count = 0
     sensor_qa_count = 0
     sensor_qa_pass_count = 0
+    sync_qa_count = 0
+    sync_qa_pass_count = 0
+    capture_runs = []
 
     for site_id in sites_config:
         archive_path = archive_dir / site_id / "fused_records.csv"
         rows = _read_csv(archive_path)
         fused_rows = [row for row in rows if _is_true(row.get("fused"))]
+        sync_qa_rows = [
+            row for row in rows
+            if row.get("qa_pass", "").strip().lower() in {"true", "false", "1", "0"}
+        ]
+        sync_qa_count += len(sync_qa_rows)
+        sync_qa_pass_count += sum(int(_is_true(row.get("qa_pass"))) for row in sync_qa_rows)
         timestamps = [
             value for value in (_number(row.get("timestamp_utc")) for row in rows)
             if value is not None
@@ -201,6 +274,8 @@ def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base
             "archive_rows": len(rows),
             "matched_count": len(fused_rows),
             "unmatched_count": len(rows) - len(fused_rows),
+            "qa_pass_count": sum(int(_is_true(row.get("qa_pass"))) for row in sync_qa_rows),
+            "qa_report_count": len(sync_qa_rows),
             "latest_timestamp": max(timestamps) if timestamps else None,
             "latest_temperature_c": (
                 max(temperature_readings, key=lambda reading: reading[0])[1]
@@ -218,6 +293,9 @@ def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base
                 "temperature_c": _number(row.get("temperature_c")),
                 "time_delta_s": _number(row.get("time_delta_s")),
                 "fused": _is_true(row.get("fused")),
+                "within_tolerance": _is_true(row.get("within_tolerance")),
+                "pairing_override": _is_true(row.get("pairing_override")),
+                "qa_pass": _optional_bool(row.get("qa_pass")),
                 "crs": row.get("crs") or "",
             })
 
@@ -237,6 +315,16 @@ def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base
                     sensor_qa_count += 1
                     sensor_qa_pass_count += int(_is_true(row.get("qa_pass")))
 
+        manifest_path = base_dir / "data" / "capture_trials" / site_id / "latest.json"
+        if manifest_path.is_file():
+            with manifest_path.open("r", encoding="utf-8") as file:
+                manifest = json.load(file)
+            if not isinstance(manifest, dict) or not isinstance(manifest.get("started_at"), str):
+                raise ValueError(f"Invalid capture manifest: {manifest_path}")
+            capture_runs.append(manifest)
+
+    latest_capture = max(capture_runs, key=lambda run: run["started_at"]) if capture_runs else None
+
     sample_rows.sort(
         key=lambda row: row["timestamp_utc"] if row["timestamp_utc"] is not None else float("-inf"),
         reverse=True,
@@ -248,8 +336,10 @@ def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base
         "available": active_engine is not None,
         "thermal_buffer_count": 0,
         "hsi_buffer_count": 0,
+        "lidar_buffer_count": 0,
         "fused_count": 0,
         "quarantine_count": 0,
+        "unmatched_count": 0,
         "qa_report_count": 0,
         "qa_pass_count": 0,
     }
@@ -258,8 +348,10 @@ def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base
             live.update({
                 "thermal_buffer_count": sum(len(records) for records in active_engine.thermal_buffer.values()),
                 "hsi_buffer_count": sum(len(records) for records in active_engine.hsi_buffer.values()),
+                "lidar_buffer_count": sum(len(records) for records in active_engine.lidar_buffer.values()),
                 "fused_count": len(active_engine.fused_buffer),
                 "quarantine_count": len(active_engine.quarantine_buffer),
+                "unmatched_count": len(active_engine.unmatched_buffer),
                 "qa_report_count": len(active_engine.qa_reports),
                 "qa_pass_count": sum(
                     int(bool(report.get("overall_pass")))
@@ -282,11 +374,42 @@ def _build_dashboard_data(config: dict, active_engine: FusionEngine | None, base
             "image_qa_pass_count": image_qa_pass_count,
             "sensor_qa_count": sensor_qa_count,
             "sensor_qa_pass_count": sensor_qa_pass_count,
+            "sync_qa_count": sync_qa_count,
+            "sync_qa_pass_count": sync_qa_pass_count,
         },
         "sites": sites,
         "samples": sample_rows[:20],
+        "latest_capture": latest_capture,
         "live": live,
     }
+
+
+@app.on_event("startup")
+def initialize_engine_from_archives():
+    global engine
+    if engine is not None:
+        return
+    if not CONFIG_PATH.is_file():
+        raise FileNotFoundError(f"Configuration file not found: {CONFIG_PATH}")
+    try:
+        with CONFIG_PATH.open("r", encoding="utf-8") as file:
+            config = yaml.safe_load(file)
+    except yaml.YAMLError as exc:
+        raise RuntimeError(f"Invalid dashboard configuration: {exc}") from exc
+    if not isinstance(config, dict) or not isinstance(config.get("sites"), dict):
+        raise ValueError("Dashboard configuration must include a sites mapping")
+
+    active_engine = FusionEngine(config)
+    active_engine.start_unmatched_timeout_worker()
+    for site_id in config["sites"]:
+        active_engine.synchronize_stored_data(site_id)
+    engine = active_engine
+
+
+@app.on_event("shutdown")
+def stop_engine_timeout_worker():
+    if engine is not None:
+        engine.stop_unmatched_timeout_worker()
 
 
 @app.get("/ui/dashboard", response_class=FileResponse)
@@ -502,15 +625,13 @@ def status():
         "status": "running",
         "engine_initialized": True,
         "has_fused_data": latest_record is not None,
-        "fused_record_count": len(
-            active_engine.fused_buffer
-        ),
-        "quarantine_record_count": len(
-            active_engine.quarantine_buffer
-        ),
-        "qa_report_count": len(
-            active_engine.qa_reports
-        ),
+        "fused_record_count": len(active_engine.fused_buffer),
+        "quarantine_record_count": len(active_engine.quarantine_buffer),
+        "unmatched_record_count": len(active_engine.unmatched_buffer),
+        "thermal_buffer_count": sum(len(records) for records in active_engine.thermal_buffer.values()),
+        "hsi_buffer_count": sum(len(records) for records in active_engine.hsi_buffer.values()),
+        "lidar_buffer_count": sum(len(records) for records in active_engine.lidar_buffer.values()),
+        "qa_report_count": len(active_engine.qa_reports),
         "latest_timestamp": (
             latest_record.get("timestamp_utc")
             if latest_record

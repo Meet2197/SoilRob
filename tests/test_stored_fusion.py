@@ -10,6 +10,76 @@ from src.fusion.fusion_engine import FusionEngine
 
 
 class StoredFusionTests(unittest.TestCase):
+    def test_explicit_pair_override_fuses_out_of_tolerance_and_fails_alignment_qa(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            thermal_dir = base / "thermal"
+            hsi_dir = base / "hsi"
+            thermal_dir.mkdir()
+            hsi_dir.mkdir()
+            thermal_record = {
+                "timestamp_utc": 200.0,
+                "record_id": "thermal-late",
+                "temp_f": 68.0,
+            }
+            hsi_record = {
+                "timestamp_utc": 166.056,
+                "record_id": "hsi-earlier",
+                "serial_number": "BB-1",
+                "crs": "EPSG:4326",
+            }
+            (thermal_dir / "thermal-late.json").write_text(
+                json.dumps(thermal_record), encoding="utf-8"
+            )
+            (hsi_dir / "hsi-earlier.json").write_text(
+                json.dumps(hsi_record), encoding="utf-8"
+            )
+
+            engine = FusionEngine({
+                "fusion": {
+                    "time_tolerance_s": 1.0,
+                    "pair_override_max_delta_s": 35.0,
+                    "pair_overrides": {
+                        "site_A": {"thermal-late": "hsi-earlier"},
+                    },
+                    "buffer_size": 10,
+                    "archive_dir": str(base / "archive"),
+                },
+                "sites": {
+                    "site_A": {
+                        "crs_native": "EPSG:4326",
+                        "thermal": {"image_dir": str(base / "images" / "thermal")},
+                        "hsi": {"image_dir": str(base / "images" / "hsi")},
+                    }
+                },
+            })
+            engine._sensor_dirs = lambda site_id, sensor_type: (
+                thermal_dir if sensor_type == "thermal" else hsi_dir,
+                base / "evaluation",
+            )
+
+            result = engine.synchronize_stored_data("site_A")
+
+            with Path(result["csv_file"]).open(encoding="utf-8", newline="") as handle:
+                row = next(csv.DictReader(handle))
+            self.assertEqual(result["matched_count"], 1)
+            self.assertEqual(row["hsi_record_id"], "hsi-earlier")
+            self.assertAlmostEqual(float(row["time_delta_s"]), -33.944, places=3)
+            self.assertEqual(row["within_tolerance"], "False")
+            self.assertEqual(row["pairing_override"], "True")
+            self.assertEqual(row["fused"], "True")
+            self.assertEqual(row["qa_pass"], "False")
+
+            qa_reports = json.loads(
+                Path(result["qa_summary_file"]).read_text(encoding="utf-8")
+            )
+            alignment = next(
+                check for check in qa_reports[0]["checks"]
+                if check["check"] == "sensor_time_alignment"
+            )
+            self.assertFalse(alignment["passed"])
+            self.assertTrue(alignment["pairing_override"])
+
     def test_synchronize_stored_data_pairs_and_archives_records(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir)
@@ -49,7 +119,7 @@ class StoredFusionTests(unittest.TestCase):
                     "capture_id": "capture-99",
                     "image_path": str(hsi_image),
                 },
-                {"timestamp_utc": 100.4, "record_id": "hsi-100", "serial_number": "BB-1"},
+                {"timestamp_utc": 100.4, "record_id": "hsi-100"},
             ]
             for index, record in enumerate(thermal_records):
                 (thermal_dir / f"thermal_{index}.json").write_text(
@@ -87,6 +157,12 @@ class StoredFusionTests(unittest.TestCase):
             self.assertTrue(Path(result["output_dir"]).is_dir())
             csv_path = Path(result["csv_file"])
             self.assertTrue(csv_path.is_file())
+            qa_summary_path = Path(result["qa_summary_file"])
+            self.assertTrue(qa_summary_path.is_file())
+            qa_reports = json.loads(qa_summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(qa_reports), 2)
+            self.assertTrue(qa_reports[0]["overall_pass"])
+            self.assertFalse(qa_reports[1]["overall_pass"])
             csv_text = csv_path.read_text(encoding="utf-8")
             self.assertIn("sensor_type", csv_text)
             self.assertIn("fused_thermal_hsi", csv_text)

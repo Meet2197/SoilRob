@@ -1,9 +1,13 @@
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
-
-from src.api.unified_api import _build_dashboard_data, app
+from unittest.mock import patch
+from fastapi import HTTPException
+from src.api.unified_api import _build_dashboard_data, _ingest_record, app
+from src.fusion.fusion_engine import FusionEngine
+from src.semantic.alignment import harmonize
 
 
 class DashboardTests(unittest.TestCase):
@@ -16,7 +20,7 @@ class DashboardTests(unittest.TestCase):
             with archive_path.open("w", encoding="utf-8", newline="") as file:
                 writer = csv.DictWriter(
                     file,
-                    fieldnames=("site_id", "record_id", "sensor_type", "timestamp_utc", "temperature_c", "fused", "time_delta_s", "crs"),
+                    fieldnames=("site_id", "record_id", "sensor_type", "timestamp_utc", "temperature_c", "fused", "time_delta_s", "within_tolerance", "pairing_override", "qa_pass", "crs"),
                 )
                 writer.writeheader()
                 writer.writerow({
@@ -36,6 +40,9 @@ class DashboardTests(unittest.TestCase):
                     "temperature_c": "23.5",
                     "fused": "True",
                     "time_delta_s": "0.5",
+                    "within_tolerance": "False",
+                    "pairing_override": "True",
+                    "qa_pass": "False",
                     "crs": "EPSG:4326",
                 })
                 writer.writerow({
@@ -59,6 +66,19 @@ class DashboardTests(unittest.TestCase):
                 "site_id,qa_pass\nsite_A,True\n",
                 encoding="utf-8",
             )
+            manifest_dir = base / "data" / "capture_trials" / "site_A"
+            manifest_dir.mkdir(parents=True)
+            (manifest_dir / "latest.json").write_text(
+                json.dumps({
+                    "site_id": "site_A",
+                    "started_at": "2026-12-03T10:00:00+01:00",
+                    "finished_at": "2026-12-03T10:10:00+01:00",
+                    "duration_seconds": 600,
+                    "thermal_count": 60,
+                    "hsi_count": 8,
+                }),
+                encoding="utf-8",
+            )
 
             payload = _build_dashboard_data(
                 {
@@ -70,8 +90,8 @@ class DashboardTests(unittest.TestCase):
             )
 
         self.assertEqual(payload["summary"]["lane_count"], 5)
-        self.assertEqual(payload["summary"]["completed_lanes"], 1)
-        self.assertEqual(payload["summary"]["remaining_lanes"], 4)
+        self.assertEqual(payload["summary"]["completed_lanes"], 4)
+        self.assertEqual(payload["summary"]["remaining_lanes"], 1)
         self.assertEqual(payload["summary"]["archive_rows"], 3)
         self.assertEqual(payload["summary"]["matched_count"], 1)
         self.assertEqual(payload["summary"]["unmatched_count"], 2)
@@ -79,7 +99,16 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["image_qa_pass_count"], 1)
         self.assertEqual(payload["summary"]["sensor_qa_count"], 1)
         self.assertEqual(payload["summary"]["sensor_qa_pass_count"], 1)
+        self.assertEqual(payload["latest_capture"]["thermal_count"], 60)
         self.assertEqual(len(payload["samples"]), 3)
+        fused_sample = next(
+            sample for sample in payload["samples"]
+            if sample["record_id"] == "fused-1"
+        )
+        self.assertTrue(fused_sample["fused"])
+        self.assertFalse(fused_sample["within_tolerance"])
+        self.assertTrue(fused_sample["pairing_override"])
+        self.assertFalse(fused_sample["qa_pass"])
         self.assertEqual(payload["sites"][0]["latest_temperature_c"], 23.5)
         self.assertFalse(payload["live"]["available"])
         self.assertEqual(payload["sites"][1]["archive_rows"], 0)
@@ -89,10 +118,55 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue({
             "/ui/dashboard",
             "/dashboard/data",
+            "/ingest/thermal/{site_id}",
+            "/ingest/hsi/{site_id}",
+            "/ingest/lidar/{site_id}",
             "/fused/latest",
             "/fused/history",
             "/qa/summary",
         }.issubset(routes))
+
+    def test_ingest_endpoint_persists_lidar_payload_and_checks_timestamp(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            engine = FusionEngine({
+                "fusion": {"time_tolerance_s": 1.0, "buffer_size": 10},
+                "sites": {
+                    "site_A": {
+                        "crs_native": "EPSG:4326",
+                        "lidar": {
+                            "temporary_dir": str(base / "lidar"),
+                            "evaluation_dir": str(base / "lidar_qa"),
+                            "image_dir": str(base / "lidar_images"),
+                        },
+                    }
+                },
+            })
+            with patch("src.api.unified_api.engine", engine):
+                result = _ingest_record(
+                    "lidar",
+                    "site_A",
+                    {"timestamp_utc": 100.0, "can_id": 0x123, "data": [1, 2, 3]},
+                )
+                with self.assertRaises(HTTPException) as error:
+                    _ingest_record("lidar", "site_A", {"timestamp_utc": "invalid"})
+
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(result["buffered_count"], 1)
+        self.assertEqual(error.exception.status_code, 422)
+
+    def test_harmonize_reprojects_coordinates_to_requested_crs(self):
+        record = harmonize(
+            {"timestamp_utc": 1.0, "latitude": 1.0, "longitude": 1.0},
+            "site_A",
+            "thermal",
+            "EPSG:4326",
+            "EPSG:3857",
+        )
+
+        self.assertEqual(record["crs"], "EPSG:3857")
+        self.assertAlmostEqual(record["longitude"], 111319.49, places=1)
+        self.assertAlmostEqual(record["latitude"], 111325.14, places=1)
 
 
 if __name__ == "__main__":

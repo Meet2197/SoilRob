@@ -4,6 +4,7 @@ across 3 sites into one canonical schema.
 Covers Thermal (FLIR AX8) and Hyperspectral (HAIP BlackBullet V2) only.
 """
 from datetime import datetime, timezone
+from pyproj import CRS, Transformer
 
 CANONICAL_SCHEMA = [
     "record_id", "site_id", "sensor_type", "timestamp_utc",
@@ -66,14 +67,21 @@ SAMPLING_PROTOCOLS = {
 }
 
 
-def harmonize(raw: dict, site_id: str, sensor_type: str, crs: str) -> dict:
+def harmonize(
+    raw: dict,
+    site_id: str,
+    sensor_type: str,
+    crs: str,
+    target_crs: str | None = None,
+) -> dict:
     """Map + convert one raw sensor reading into the canonical schema."""
     mapping = SITE_FIELD_MAP.get(site_id, {})
+    output_crs = target_crs or crs
     out = {k: None for k in CANONICAL_SCHEMA}
     out["site_id"] = site_id
     out["sensor_type"] = sensor_type
     out["timestamp_utc"] = raw.get("timestamp_utc", datetime.now(timezone.utc).timestamp())
-    out["crs"] = crs
+    out["crs"] = output_crs
     out["record_id"] = f"{site_id}_{sensor_type}_{out['timestamp_utc']}"
 
     for raw_field, value in raw.items():
@@ -92,5 +100,17 @@ def harmonize(raw: dict, site_id: str, sensor_type: str, crs: str) -> dict:
     for f in ("latitude", "longitude", "elevation_m"):
         if f in raw:
             out[f] = raw[f]
+
+    if out["latitude"] is not None and out["longitude"] is not None:
+        source = CRS.from_user_input(crs)
+        target = CRS.from_user_input(output_crs)
+        if not source.equals(target):
+            transformer = Transformer.from_crs(source, target, always_xy=True)
+            longitude, latitude = transformer.transform(
+                float(out["longitude"]),
+                float(out["latitude"]),
+            )
+            out["latitude"] = latitude
+            out["longitude"] = longitude
 
     return out

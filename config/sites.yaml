@@ -111,6 +111,12 @@ sites:
 
 fusion:
   time_tolerance_s: 1.0
+  unmatched_timeout_s: 3.0
+  pair_override_max_delta_s: 35.0
+  pair_overrides:
+    site_A:
+      thermal_1796290365717: hsi_1796290331772
+  common_crs: "EPSG:4326"
   buffer_size: 5000
   archive_dir: "data/fused_archive"
 

@@ -1,0 +1,45 @@
+# Python bytecode and test/tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Logs and operating-system noise
+*.log
+.DS_Store
+Thumbs.db
+
+# Generated sensor captures and trial outputs
+/data/capture_trials/
+/data/fused_archive/
+/data/haip_ui/
+/data/hsi_evaluation/
+/data/hsi_temp/
+/data/images/
+/data/qa/
+/data/thermal_evaluation/
+/data/thermal_temp/
+
+# Raw sensor/image formats produced beneath data/
+/data/**/*.hdr
+/data/**/*.img
+/data/**/*.jpg
+/data/**/*.jpeg
+/data/**/*.png
+/data/**/*.tif
+/data/**/*.tiff
+/data/**/*.csv
+/data/**/*.json
+/data/**/*.html

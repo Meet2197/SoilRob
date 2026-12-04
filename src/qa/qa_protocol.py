@@ -157,6 +157,18 @@ def run_qa_pipeline(record: dict, history: pd.DataFrame, config: dict, last_ts: 
     ))
     expected_crs = qa_config.get("expected_crs", site_cfg.get("crs_native", "EPSG:4326"))
     results.append(validate_crs(record.get("crs", "EPSG:4326"), expected_crs))
+    thermal_ts = record.get("thermal_timestamp_utc")
+    hsi_ts = record.get("hsi_timestamp_utc")
+    if thermal_ts is not None and hsi_ts is not None:
+        time_delta_s = float(hsi_ts) - float(thermal_ts)
+        max_delta_s = float(config.get("fusion", {}).get("time_tolerance_s", 1.0))
+        results.append({
+            "check": "sensor_time_alignment",
+            "passed": abs(time_delta_s) <= max_delta_s,
+            "time_delta_s": round(time_delta_s, 3),
+            "max_delta_s": max_delta_s,
+            "pairing_override": bool(record.get("pairing_override", False)),
+        })
     results.append(check_temporal_consistency(
         last_ts, record.get("timestamp_utc"), qa_config.get("max_temporal_gap_s", 10.0)
     ))

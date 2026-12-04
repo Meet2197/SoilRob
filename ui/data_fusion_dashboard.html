@@ -47,7 +47,7 @@
     .snapshot { text-align: right; color: var(--muted); font-size: 12px; }
     .snapshot strong { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
     .error { display: none; margin: 16px 0; padding: 12px 14px; border: 1px solid #754447; border-radius: 9px; background: #351f26; color: #ffc2bd; }
-    .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
+    .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 13px; }
     .metric, .panel { border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(145deg, #14202c, #111923); }
     .metric { padding: 17px 18px; min-height: 112px; }
     .metric-label { color: var(--muted); font-size: 12px; }
@@ -94,6 +94,7 @@
     .mono { font-family: Consolas, monospace; color: #c1d5e5; }
     .result { color: var(--red); }
     .result.pass { color: var(--green); }
+    .result.warn { color: var(--amber); }
     .empty { padding: 28px 14px; text-align: center; color: var(--muted); }
     .qa-panel { padding: 16px; }
     .qa-block { padding: 13px 0; border-bottom: 1px solid var(--line); }
@@ -102,7 +103,10 @@
     .qa-value { margin-top: 4px; font-size: 21px; font-weight: 650; }
     .qa-foot { color: var(--muted); font-size: 11px; }
     .footnote { margin-top: 16px; color: var(--muted); font-size: 11px; }
-    @media (max-width: 1120px) { .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 1120px) {
+      .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
     @media (max-width: 760px) {
       .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .sites { grid-template-columns: 1fr; }
@@ -144,6 +148,7 @@
 
     <section class="metrics" aria-label="Project summary">
       <article class="metric"><div class="metric-label">Workflow lanes remaining</div><div id="remaining-lanes" class="metric-value warn">—</div><div id="lane-note" class="metric-note">of 5 total lanes</div></article>
+      <article class="metric"><div class="metric-label">Latest capture · thermal / HSI</div><div id="capture-counts" class="metric-value">—</div><div id="capture-note" class="metric-note">No capture-run summary yet</div></article>
       <article class="metric"><div class="metric-label">Archived trial rows</div><div id="archive-rows" class="metric-value">—</div><div class="metric-note">from per-site fusion CSVs</div></article>
       <article class="metric"><div class="metric-label">Matched fused pairs</div><div id="matched-count" class="metric-value">—</div><div id="match-rate" class="metric-note">— match rate</div></article>
       <article class="metric"><div class="metric-label">Image QA passed</div><div id="image-qa" class="metric-value">—</div><div id="image-qa-note" class="metric-note">No image QA rows yet</div></article>
@@ -173,6 +178,7 @@
       <aside class="panel qa-panel">
         <h2>QA & live buffers</h2>
         <div class="qa-block"><div class="qa-title">Sensor record QA trials</div><div id="sensor-qa" class="qa-value">—</div><div id="sensor-qa-note" class="qa-foot">—</div></div>
+        <div class="qa-block"><div class="qa-title">Stored fusion QA</div><div id="sync-qa" class="qa-value">—</div><div id="sync-qa-note" class="qa-foot">—</div></div>
         <div class="qa-block"><div class="qa-title">Live engine</div><div id="live-fused" class="qa-value">—</div><div id="live-note" class="qa-foot">—</div></div>
         <div class="qa-block"><div class="qa-title">Quarantined records</div><div id="quarantine" class="qa-value">—</div><div id="qa-reports" class="qa-foot">—</div></div>
       </aside>
@@ -275,7 +281,20 @@
           record.temperature_c == null ? "—" : `${Number(record.temperature_c).toFixed(1)} °C`,
         ];
         for (const value of cells) row.append(node("td", value === record.record_id ? "mono" : "", value));
-        row.append(node("td", `result${record.fused ? " pass" : ""}`, record.fused ? "Matched" : "Unmatched"));
+        let fusionStatus = "Unmatched";
+        let fusionClass = "result";
+        if (record.fused) {
+          if (record.qa_pass === false) {
+            fusionStatus = record.pairing_override
+              ? "Matched override · QA fail"
+              : "Matched · QA fail";
+            fusionClass = "result warn";
+          } else {
+            fusionStatus = record.pairing_override ? "Matched override" : "Matched";
+            fusionClass = "result pass";
+          }
+        }
+        row.append(node("td", fusionClass, fusionStatus));
         body.append(row);
       }
     }
@@ -285,6 +304,13 @@
       const { summary, live } = data;
       byId("remaining-lanes").textContent = `${summary.remaining_lanes} / ${summary.lane_count}`;
       byId("lane-note").textContent = `${summary.completed_lanes} lane${summary.completed_lanes === 1 ? "" : "s"} complete`;
+      const capture = data.latest_capture;
+      byId("capture-counts").textContent = capture
+        ? `${number(capture.thermal_count)} / ${number(capture.hsi_count)}`
+        : "—";
+      byId("capture-note").textContent = capture
+        ? `${capture.site_id} · ${number(capture.matched_count)} fused · ${number(capture.qa_pass_count)} QA pass · ${number(capture.thermal_image_count)} FLIR / ${number(capture.hsi_image_count)} HSI files`
+        : "No capture-run summary yet";
       byId("archive-rows").textContent = number(summary.archive_rows);
       byId("matched-count").textContent = number(summary.matched_count);
       byId("match-rate").textContent = `${summary.match_rate_percent}% of archived rows are fused`;
@@ -292,14 +318,16 @@
       byId("image-qa-note").textContent = summary.image_qa_count ? "image files passed QA" : "No image QA rows found";
       byId("sensor-qa").textContent = `${number(summary.sensor_qa_pass_count)} / ${number(summary.sensor_qa_count)}`;
       byId("sensor-qa-note").textContent = summary.sensor_qa_count ? "sensor-level QA records passed" : "No sensor QA log rows found";
+      byId("sync-qa").textContent = `${number(summary.sync_qa_pass_count)} / ${number(summary.sync_qa_count)}`;
+      byId("sync-qa-note").textContent = summary.sync_qa_count ? "stored fused pairs passed QA" : "No stored fusion QA rows yet";
       byId("live-fused").textContent = number(live.fused_count);
       byId("live-note").textContent = live.available
-        ? `${number(live.thermal_buffer_count)} thermal · ${number(live.hsi_buffer_count)} HSI buffered`
+        ? `${number(live.thermal_buffer_count)} thermal · ${number(live.hsi_buffer_count)} HSI · ${number(live.lidar_buffer_count)} LiDAR buffered`
         : "Engine not initialized; showing saved trial archives";
       byId("quarantine").textContent = number(live.quarantine_count);
       byId("qa-reports").textContent = `${number(live.qa_pass_count)} of ${number(live.qa_report_count)} live QA reports passed`;
       byId("updated-at").textContent = new Date(data.generated_at).toLocaleString();
-      byId("connection-label").textContent = live.available ? "Live engine connected" : "Archive mode";
+      byId("connection-label").textContent = live.available ? "Fusion engine ready" : "Archive mode";
       byId("connection-dot").className = `dot ${live.available ? "online" : ""}`;
       byId("error").style.display = "none";
       renderSites(data.sites);

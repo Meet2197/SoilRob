@@ -241,15 +241,14 @@ sites:
       # protocol: "modbus_tcp"  # change port above to 502
       # modbus_register_address: 1018
       # modbus_unit_id: 1
-    lidar:
-      can_channel: "can0"
-      bitrate: 250000
-      control_id: 0x123
-      status_id: 0x124
   # site_B, site_C follow the same pattern
+  # LiDAR hardware polling needs a verified CAN adapter/channel and frame layout.
 
 fusion:
-  time_tolerance_s: 0.2
+  time_tolerance_s: 1.0
+  unmatched_timeout_s: 3.0
+  pair_override_max_delta_s: 35.0
+  common_crs: "EPSG:4326"
   buffer_size: 5000
 
 qa:
@@ -393,13 +392,17 @@ For `site_A`, sensor images are stored separately under
 from `C:\Users\SOS\Desktop\line scan trail\`; matching filenames containing the
 poller's `capture_id` are copied into the HAIP output folder during synchronization.
 
-The synchronized archive is produced by `POST /api/fusion/synchronize/{site_id}`. The project pairs each thermal record once with an HSI record whose timestamp is within `fusion.time_tolerance_s` (default: 1 second), then writes the result to `fusion.archive_dir/<site_id>/fused_records.json` and `fusion.archive_dir/<site_id>/fused_records.csv`. The configured archive root is `data/fused_archive` in `config/sites.yaml`.
+The synchronized archive is produced by `POST /api/fusion/synchronize/{site_id}`. The project pairs each thermal record once with an HSI record whose timestamp is within `fusion.time_tolerance_s` (default: 1 second), then writes fused JSON/CSV and `qa_summary.json` to `fusion.archive_dir/<site_id>`. The configured archive root is `data/fused_archive` in `config/sites.yaml`.
 
 The CSV keeps separate thermal and HSI timestamps, record IDs, sensor metadata, image
 paths, per-sensor location/CRS, source-record IDs, time difference, and an explicit
 `fused` flag. Unmatched records remain in the file with missing fields for the other
 sensor; inspect `fused`/`within_tolerance` rather than treating every row as a fused
-pair. When configured, the FLIR poller downloads a current JPEG snapshot for each
+pair. Explicit historical pair overrides can be configured under
+`fusion.pair_overrides.<site_id>` as `thermal_record_id: hsi_record_id`; each override
+must be within `pair_override_max_delta_s`. Overrides are marked in the CSV, retain
+their actual time delta, and fail sensor-time-alignment QA when outside the normal
+`time_tolerance_s`. When configured, the FLIR poller downloads a current JPEG snapshot for each
 temperature reading. The HAIP poller records a capture ID after triggering the camera;
 its images must be exported into the configured sensor folder with a filename matching
 that ID, or supplied as a local `image_path` in the sensor record.
@@ -410,6 +413,9 @@ that ID, or supplied as a local `image_path` in the sensor record.
 
 | Method   | Endpoint                      | Description                                 |
 | -------- | ----------------------------- | ------------------------------------------- |
+| `POST` | `/ingest/thermal/{site_id}` | Ingest and buffer a timestamped thermal reading |
+| `POST` | `/ingest/hsi/{site_id}` | Ingest and buffer a timestamped HSI capture |
+| `POST` | `/ingest/lidar/{site_id}` | Store a timestamped decoded LiDAR payload |
 | `GET`  | `/ui/dashboard`             | Open the workflow readiness and saved-trial dashboard |
 | `GET`  | `/dashboard/data`           | Read archive, QA-trial, and live-buffer summaries |
 | `GET`  | `/fused/latest`             | Get the most recent fused, QA-passed record |
@@ -418,15 +424,19 @@ that ID, or supplied as a local `image_path` in the sensor record.
 | `GET`  | `/health`                   | Health check                                |
 | `POST` | `/api/fusion/synchronize/{site_id}` | Match stored thermal and HSI records and archive fused JSON |
 
-The dashboard derives trial totals from the existing per-site fusion CSVs and QA
-logs, and shows the implementation status of each BPMN lane. It currently reports
-four lanes as incomplete: sensor injection (LiDAR is missing), per-site ingest APIs,
-live timeout/QA handling for unmatched stored records, and coordinate reprojection.
-Thermal/HSI acquisition, field/unit harmonization, QA quarantine for live fused
-pairs, and the fused consumer API are present. The `/ingest/...` routes shown in
-the original BPMN are not implemented yet.
+The dashboard derives trial totals from the per-site fusion CSVs and QA logs, and
+shows the implementation status of each BPMN lane. The remaining incomplete lane
+is hardware injection: thermal and HSI pollers are available, but a LiDAR CAN
+adapter cannot be configured until its channel and verified frame layout are
+provided. The LiDAR POST route accepts already-decoded payloads; it does not read
+CAN hardware. Per-site ingest APIs, unmatched-record timeout handling, stored-sync
+QA reporting, coordinate reprojection, and fused consumer endpoints are implemented.
 
-Historical fusion reads the configured thermal and HSI `temporary_dir` folders and writes `fused_records.json` under `fusion.archive_dir/{site_id}` (default: `data/fused_archive/{site_id}`). Records are paired once each when their timestamps are within `fusion.time_tolerance_s`.
+Historical fusion reads the configured thermal and HSI `temporary_dir` folders
+and writes `fused_records.json`, `fused_records.csv`, and `qa_summary.json` under
+`fusion.archive_dir/{site_id}` (default: `data/fused_archive/{site_id}`). Matched
+records are paired once each within `fusion.time_tolerance_s`; QA failures are
+included in the QA summary and quarantine buffer.
 
 Interactive API docs available at `http://localhost:8000/docs` (Swagger UI, auto-generated by FastAPI).
 
