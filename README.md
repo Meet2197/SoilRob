@@ -35,7 +35,7 @@ Data Fusion ingests data from three heterogeneous sensor modalities deployed acr
 This repository combines:
 
 - **Existing production adapters** (`FLIR/`, `HAIP_blackbucketV2/`, `KRONOS_LiDAR/`, `backend/`) — real, hardware-tested integrations.
-- **`fusion_platform/`** — a new layer that performs time synchronization, automated QA, cross-site semantic harmonization, and exposes a single unified REST API for downstream consumers (dashboards, ML pipelines, databases).
+- **The repository-root fusion platform** (`main.py`, `src/`, and `config/`) — performs time synchronization, automated QA, cross-site semantic harmonization, and exposes a unified REST API for downstream consumers (dashboards, ML pipelines, databases).
 
 The fusion layer **wraps** the existing adapters rather than replacing them.
 
@@ -100,40 +100,30 @@ end
 ## Repository Structure
 
 ```
-Data Fusion/
-├── Dockerfile
-├── README.md                              ← this file
-├── .gitignore
+Data_platform/
+├── README.md
 ├── main.py
+├── pyproject.toml
 ├── requirements.txt
-│
-└── fusion_platform/
-    ├── .vscode/
-    │   ├── launch.json
-    │   └── settings.json
-    ├── config/
-    │   └── sites.yaml
-    ├── src/
-    │   ├── __init__.py
-    │   ├── adapters/
-    │   │   ├── __init__.py
-    │   │   ├── thermal_adapter.py
-    │   │   ├── lidar_adapter.py
-    │   │   └── hsi_adapter.py
-    │   ├── qa/
-    │   │   ├── __init__.py
-    │   │   └── qa_protocol.py
-    │   ├── semantic/
-    │   │   ├── __init__.py
-    │   │   └── alignment.py
-    │   ├── fusion/
-    │   │   ├── __init__.py
-    │   │   └── fusion_engine.py
-    │   └── api/
-    │       ├── __init__.py
-    │       └── unified_api.py
-    ├── main.py
-    └── requirements.txt
+├── config/
+│   └── sites.yaml
+├── src/
+│   ├── adapters/
+│   │   ├── thermal_adapter.py
+│   │   ├── hsi_adapter.py
+│   │   ├── synchronized_acquisition.py
+│   │   └── sensor_status.py
+│   ├── api/
+│   │   └── unified_api.py
+│   ├── fusion/
+│   │   └── fusion_engine.py
+│   ├── qa/
+│   └── semantic/
+├── tests/
+└── ui/
+    ├── data_fusion_dashboard.html
+    ├── haip_dashboard.html
+    └── sensor_monitor_dashboard.html
 ```
 
 ---
@@ -142,11 +132,11 @@ Data Fusion/
 
 ### Root level
 
-| File           | Purpose                                                                                                  |
-| -------------- | -------------------------------------------------------------------------------------------------------- |
-| `Dockerfile` | Container build definition for deploying the Data Fusion backend/platform.                                   |
-| `.gitignore` | Excludes virtual environments,`__pycache__`, `.env`, and other build artifacts from version control. |
-| `README.md`  | Project documentation (this file).                                                                       |
+| File               | Purpose                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------- |
+| `.gitignore`     | Excludes virtual environments,`__pycache__`, `.env`, and other build artifacts from version control. |
+| `pyproject.toml` | Project metadata and dependencies used by `uv sync`.                                                   |
+| `README.md`      | Project documentation (this file).                                                                       |
 
 ### `FLIR/` — Thermal camera integration
 
@@ -154,7 +144,7 @@ Data Fusion/
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `FLIR AX.py`     | Core driver/interface for the FLIR AX8 thermal camera — handles connection, spot temperature readings, and image mode switching (Thermal / Thermal MSX). |
 | `MQTT_BRIDGE.py` | Publishes thermal camera readings to an MQTT broker for real-time streaming to other services (e.g., dashboards, the fusion engine).                      |
-| `soil_rob.py`    | Data Fusion-specific integration logic tying the FLIR camera into the robot's onboard data pipeline (capture triggers, GPS timestamp matching).               |
+| `soil_rob.py`    | Data Fusion-specific integration logic tying the FLIR camera into the robot's onboard data pipeline (capture triggers, GPS timestamp matching).           |
 
 ### `HAIP_blackbucketV2/` — Hyperspectral camera integration
 
@@ -171,27 +161,30 @@ Data Fusion/
 
 ### `backend/` — Existing production API
 
-| File                 | Purpose                                                                                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| File                 | Purpose                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `main.py`          | Existing backend API entry point serving Data Fusion sensor data prior to the fusion platform integration. |
-| `requirements.txt` | Python dependencies for the existing backend service.                                                  |
+| `requirements.txt` | Python dependencies for the existing backend service.                                                      |
 
-### `fusion_platform/` — Fusion, QA, semantic alignment, unified API layer
+### Fusion platform — repository-root modules
 
-| File                                | Purpose                                                                                                                                                                                                                                     |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `main.py`                         | Entry point that loads`config/sites.yaml`, starts thermal/LiDAR/HSI pollers per site, wires them into the `FusionEngine`, and launches the unified FastAPI server via `uvicorn`. **Run this file to start the whole platform.** |
-| `requirements.txt`                | Python dependencies specific to the fusion platform (`fastapi`, `uvicorn`, `pandas`, `pyproj`, `python-can`, etc.).                                                                                                               |
-| `config/sites.yaml`               | Central configuration: per-site IPs/CAN channels, native CRS, fusion time tolerance, QA thresholds, and API host/port.                                                                                                                      |
-| `.vscode/launch.json`             | VS Code debug configuration — press`F5` to run `main.py` directly.                                                                                                                                                                     |
-| `.vscode/settings.json`           | VS Code workspace settings (Python analysis paths,`PYTHONPATH`).                                                                                                                                                                          |
-| `src/adapters/thermal_adapter.py` | Threaded FLIR AX8 poller supporting HTTP spot readings or optional Modbus TCP float32 temperature readings; forwards sensor data to the fusion engine. |
-| `src/adapters/lidar_adapter.py`   | Threaded poller that reads LiDAR CAN status frames (wraps/calls into`KRONOS_LiDAR/kronos_lidar.py`) and decodes them per the datasheet protocol.                                                                                          |
-| `src/adapters/hsi_adapter.py`     | Adapter wrapping`HAIP_blackbucketV2/Black_Bucket.py` for hyperspectral image triggering and ingestion into the fusion pipeline.                                                                                                           |
-| `src/qa/qa_protocol.py`           | Automated QA checks:**completeness**, **outlier detection** (IQR/z-score), **CRS validation**, **temporal consistency**. Runs automatically on every fused record.                                                  |
-| `src/semantic/alignment.py`       | Cross-site semantic harmonization: maps each site's raw field names to a canonical schema, converts units (°F→°C, mm→cm, K→°C), and documents each site's native sampling protocol.                                                   |
-| `src/fusion/fusion_engine.py`     | Core engine: buffers per-site thermal/LiDAR/HSI readings, time-aligns them within a configurable tolerance, runs the QA pipeline, and stores passed records in the fused buffer (failed records go to quarantine).                          |
-| `src/api/unified_api.py`          | FastAPI app exposing ingestion endpoints (`/ingest/thermal/{site}`, `/ingest/lidar/{site}`) and consumption endpoints (`/fused/latest`, `/fused/history`, `/qa/summary`, `/health`).                                            |
+| File                                         | Purpose                                                                                                                                                                                                                              |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `main.py`                                  | Entry point that loads `config/sites.yaml`, starts thermal/HSI acquisition per site, wires them into the `FusionEngine`, and launches the unified FastAPI server via `uvicorn`. **Run this file to start the platform.** |
+| `pyproject.toml` / `requirements.txt`    | Root project dependencies and environment metadata.                                                                                                                                                                                  |
+| `config/sites.yaml`                        | Central configuration: per-site IPs/CAN channels, native CRS, fusion time tolerance, QA thresholds, and API host/port.                                                                                                               |
+| `.vscode/launch.json`                      | VS Code debug configuration — press `F5` to run `main.py` directly.                                                                                                                                                             |
+| `.vscode/settings.json`                    | VS Code workspace settings (Python analysis paths, `PYTHONPATH`).                                                                                                                                                                  |
+| `src/adapters/thermal_adapter.py`          | FLIR AX8 poller supporting HTTP spot readings or optional Modbus TCP temperature readings; forwards sensor data to the fusion engine.                                                                                                |
+| `src/adapters/synchronized_acquisition.py` | Coordinates thermal and HSI acquisitions on one shared schedule per site.                                                                                                                                                            |
+| `src/adapters/sensor_status.py`            | Keeps the in-process connection, acquisition, and last-capture status shown by the sensor monitor.                                                                                                                                   |
+| `src/adapters/lidar_adapter.py`            | Threaded poller that reads LiDAR CAN status frames (wraps/calls into`KRONOS_LiDAR/kronos_lidar.py`) and decodes them per the datasheet protocol.                                                                                   |
+| `src/adapters/hsi_adapter.py`              | HAIP BlackBullet TCP adapter for triggering HSI captures and ingesting capture metadata.                                                                                                                                             |
+| `src/qa/qa_protocol.py`                    | Automated QA checks:**completeness**, **outlier detection** (IQR/z-score), **CRS validation**, **temporal consistency**. Runs automatically on every fused record.                                           |
+| `src/semantic/alignment.py`                | Cross-site semantic harmonization: maps each site's raw field names to a canonical schema, converts units (°F→°C, mm→cm, K→°C), and documents each site's native sampling protocol.                                            |
+| `src/fusion/fusion_engine.py`              | Core engine: buffers per-site thermal/LiDAR/HSI readings, time-aligns them within a configurable tolerance, runs the QA pipeline, and stores passed records in the fused buffer (failed records go to quarantine).                   |
+| `src/api/unified_api.py`                   | FastAPI app exposing ingestion/fusion APIs, trial and sensor-monitor dashboards, live sensor status, and image-serving endpoints.                                                                                                    |
+| `ui/sensor_monitor_dashboard.html`         | Browser dashboard for thermal/HSI operational status and selectable captured-image previews.                                                                                                                                         |
 
 ---
 
@@ -245,6 +238,8 @@ sites:
   # LiDAR hardware polling needs a verified CAN adapter/channel and frame layout.
 
 fusion:
+  synchronized_acquisition: true
+  acquisition_interval_s: 10.0
   time_tolerance_s: 1.0
   unmatched_timeout_s: 3.0
   pair_override_max_delta_s: 35.0
@@ -264,6 +259,18 @@ api:
 ```
 
 > Update the IP addresses to match your FLIR AX8 network configuration, and the CAN channel names to match your actual SocketCAN/USB-CAN interfaces per site.
+
+When both thermal and HSI acquisition are enabled for a site, the default
+`fusion.synchronized_acquisition: true` setting runs them through one coordinator.
+`fusion.acquisition_interval_s` controls their shared cadence (10 seconds in the
+checked-in configuration). The coordinator supplies both adapters with the same
+scheduled UTC timestamp and capture ID, starts their acquisition requests
+concurrently, then waits for both requests before scheduling the next cycle.
+Per-sensor `acquisition_interval_s` values do not override the shared interval.
+The sensor timestamps therefore represent the common scheduled trigger time; the
+devices do not provide a shared hardware clock or guarantee their physical exposures
+occur at the exact same instant. Set `synchronized_acquisition: false` to use each
+adapter's independent polling loop instead.
 
 Thermal polling uses HTTP by default. To use the AX8 Modbus TCP interface, set
 `thermal.protocol` to `modbus_tcp` and `thermal.port` to `502`. The poller reads eight
@@ -307,6 +314,27 @@ curl http://localhost:8000/health
 curl http://localhost:8000/fused/latest
 curl http://localhost:8000/qa/summary
 ```
+
+### Sensor monitoring dashboard
+
+Open `http://localhost:8000/ui/sensor-monitor` to view the live thermal and HSI
+status. The dashboard has **Live Sensors**, **Captured Images**, and **Sensor
+Details** tabs. It refreshes status and the image list every two seconds; use the
+image filter to choose thermal or HSI images, then select an image to preview it.
+The trial/archive dashboard remains available at
+`http://localhost:8000/ui/dashboard`.
+
+The monitor's connection and working indicators are derived from acquisition
+results in the running process, not from an independent network health probe.
+Status becomes stale/disconnected after 30 seconds without an update. The
+“Taking Data” indicator reflects an active scheduled acquisition cycle.
+After a process restart, live status and capture counts start fresh.
+
+The image list scans the configured sensor `image_dir` and `temporary_dir` paths,
+plus project-local HAIP preview and thermal evaluation folders. Only image files
+with supported common extensions are listed, and the API returns at most 200 files
+from those folders. HAIP raw `.img` captures are not listed or browser-previewable;
+export them to a browser-supported format such as JPEG or PNG to see them here.
 
 ### Running the existing backend separately (if still needed)
 
@@ -367,17 +395,17 @@ Each site's native sampling protocol (acquisition mode, frequency) is documented
 
 All storage paths below are relative to the project root. The locations can be changed in `config/sites.yaml`, except for HSI fallback storage and dashboard preview output, which are defined by the application.
 
-| Data | Storage location |
-| --- | --- |
-| Raw thermal sensor records | `data/thermal_temp/<site_id>/` |
-| Raw HSI sensor records | `data/hsi_temp/<site_id>/` |
-| Thermal QA export CSV | `data/thermal_evaluation/<site_id>/` |
-| Thermal image files | Configured `image_dir` (site_A: `C:\Users\SOS\Desktop\Data fusion\FLIR\`) |
-| HSI image files | Configured `image_dir` (site_A: `C:\Users\SOS\Desktop\Data fusion\HAIP_BlackBullet\`) |
-| Synchronized thermal and HSI records | `data/fused_archive/<site_id>/fused_records.json` |
-| Tabular synchronized thermal and HSI records | `data/fused_archive/<site_id>/fused_records.csv` |
-| HSI dashboard preview images | `data/haip_ui/<site_id>/<mode>/` |
-| HSI dashboard output images | `output/<site_id>/<mode>/` |
+| Data                                         | Storage location                                                                          |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Raw thermal sensor records                   | `data/thermal_temp/<site_id>/`                                                          |
+| Raw HSI sensor records                       | `data/hsi_temp/<site_id>/`                                                              |
+| Thermal QA export CSV                        | `data/thermal_evaluation/<site_id>/`                                                    |
+| Thermal image files                          | Configured `image_dir` (site_A: `C:\Users\SOS\Desktop\Data fusion\FLIR\`)             |
+| HSI image files                              | Configured `image_dir` (site_A: `C:\Users\SOS\Desktop\Data fusion\HAIP_BlackBullet\`) |
+| Synchronized thermal and HSI records         | `data/fused_archive/<site_id>/fused_records.json`                                       |
+| Tabular synchronized thermal and HSI records | `data/fused_archive/<site_id>/fused_records.csv`                                        |
+| HSI dashboard preview images                 | `data/haip_ui/<site_id>/<mode>/`                                                        |
+| HSI dashboard output images                  | `output/<site_id>/<mode>/`                                                              |
 
 Thermal and HSI records use the `temporary_dir` configured for each sensor and site in
 `config/sites.yaml`. A record's local `image_path`, when provided, is copied to the
@@ -411,18 +439,21 @@ that ID, or supplied as a local `image_path` in the sensor record.
 
 ## API Reference
 
-| Method   | Endpoint                      | Description                                 |
-| -------- | ----------------------------- | ------------------------------------------- |
-| `POST` | `/ingest/thermal/{site_id}` | Ingest and buffer a timestamped thermal reading |
-| `POST` | `/ingest/hsi/{site_id}` | Ingest and buffer a timestamped HSI capture |
-| `POST` | `/ingest/lidar/{site_id}` | Store a timestamped decoded LiDAR payload |
-| `GET`  | `/ui/dashboard`             | Open the workflow readiness and saved-trial dashboard |
-| `GET`  | `/dashboard/data`           | Read archive, QA-trial, and live-buffer summaries |
-| `GET`  | `/fused/latest`             | Get the most recent fused, QA-passed record |
-| `GET`  | `/fused/history?n=100`      | Get the last`n` fused records             |
-| `GET`  | `/qa/summary?n=50`          | Get the last`n` QA check reports          |
-| `GET`  | `/health`                   | Health check                                |
-| `POST` | `/api/fusion/synchronize/{site_id}` | Match stored thermal and HSI records and archive fused JSON |
+| Method   | Endpoint                                               | Description                                                   |
+| -------- | ------------------------------------------------------ | ------------------------------------------------------------- |
+| `POST` | `/ingest/thermal/{site_id}`                          | Ingest and buffer a timestamped thermal reading               |
+| `POST` | `/ingest/hsi/{site_id}`                              | Ingest and buffer a timestamped HSI capture                   |
+| `POST` | `/ingest/lidar/{site_id}`                            | Store a timestamped decoded LiDAR payload                     |
+| `GET`  | `/ui/dashboard`                                      | Open the workflow readiness and saved-trial dashboard         |
+| `GET`  | `/ui/sensor-monitor`                                 | Open the live thermal/HSI status and captured-image dashboard |
+| `GET`  | `/dashboard/data`                                    | Read archive, QA-trial, and live-buffer summaries             |
+| `GET`  | `/api/sensor-monitor/data`                           | Return current process-local sensor status and image list     |
+| `GET`  | `/api/sensor-monitor/image/{sensor_type}/{filename}` | Serve a discovered thermal or HSI image                       |
+| `GET`  | `/fused/latest`                                      | Get the most recent fused, QA-passed record                   |
+| `GET`  | `/fused/history?n=100`                               | Get the last`n` fused records                               |
+| `GET`  | `/qa/summary?n=50`                                   | Get the last`n` QA check reports                            |
+| `GET`  | `/health`                                            | Health check                                                  |
+| `POST` | `/api/fusion/synchronize/{site_id}`                  | Match stored thermal and HSI records and archive fused JSON   |
 
 The dashboard derives trial totals from the per-site fusion CSVs and QA logs, and
 shows the implementation status of each BPMN lane. The remaining incomplete lane
@@ -444,40 +475,35 @@ Interactive API docs available at `http://localhost:8000/docs` (Swagger UI, auto
 
 ## Docker Deployment
 
-```bash
-docker build -t Data Fusion-platform .
-docker run -p 8000:8000 Data Fusion-platform
-```
-
-> If `fusion_platform` needs to run in the same container as `backend`, update the `Dockerfile` to install both `backend/requirements.txt` and `fusion_platform/requirements.txt`, and set the container `CMD` to launch `fusion_platform/main.py`.
+The repository does not currently include a `Dockerfile`; run the service locally
+using the setup and run instructions above, or add a deployment definition before
+building a container image.
 
 ---
 
 ## Troubleshooting
 
-| Problem                                  | Cause                                     | Fix                                                             |
-| ---------------------------------------- | ----------------------------------------- | --------------------------------------------------------------- |
-| `python-can not installed - skipping`  | Missing CAN library                       | `pip install python-can`                                      |
-| CAN bus open failed                      | Wrong channel name or interface not up    | On Linux:`sudo ip link set can0 up type can bitrate 250000`   |
-| Thermal poller reports HTTP 404           | The camera is reachable, but the configured API route is unavailable | For a FLIR AX8, use `/api/spot/1.json?pretty=true&tempunit=F` with `temperature_field: valueT`; verify the correct spot ID and firmware. |
-| Thermal poller connection timeout         | Camera IP/port is unreachable from this PC | Verify the camera's current IP, subnet mask, Ethernet/Wi-Fi route, and port 80; a timeout is not fixed by changing the API path. |
-| Thermal poller reports a Modbus request failure | Modbus TCP connection, register read, or response failed | Confirm `protocol: modbus_tcp`, the camera IP, port 502, register address, and unit ID; install dependencies with `uv sync`. |
-| HSI serial number could not be read       | HSI TCP endpoint did not return its serial response | Verify the configured IP/port 7892 and camera network; the poller now retries serial lookup while running. |
-| `git push` rejected (non-fast-forward) | Remote has commits you don't have locally | `git pull --rebase origin main`, resolve conflicts, then push |
-| Fused records always empty               | Timestamps not within`time_tolerance_s` | Increase tolerance in`sites.yaml` or check sensor clock sync  |
+| Problem                                         | Cause                                                                | Fix                                                                                                                                                                                |
+| ----------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python-can not installed - skipping`         | Missing CAN library                                                  | `pip install python-can`                                                                                                                                                         |
+| CAN bus open failed                             | Wrong channel name or interface not up                               | On Linux:`sudo ip link set can0 up type can bitrate 250000`                                                                                                                      |
+| Thermal poller reports HTTP 404                 | The camera is reachable, but the configured API route is unavailable | For a FLIR AX8, use `/api/spot/1.json?pretty=true&tempunit=F` with `temperature_field: valueT`; verify the correct spot ID and firmware.                                       |
+| Thermal poller connection timeout               | Camera IP/port is unreachable from this PC                           | Verify the camera's current IP, subnet mask, Ethernet/Wi-Fi route, and port 80; a timeout is not fixed by changing the API path.                                                   |
+| Thermal poller reports a Modbus request failure | Modbus TCP connection, register read, or response failed             | Confirm `protocol: modbus_tcp`, the camera IP, port 502, register address, and unit ID; install dependencies with `uv sync`.                                                   |
+| HSI serial number could not be read             | HSI TCP endpoint did not return its serial response                  | Verify the configured IP/port 7892 and camera network; the poller now retries serial lookup while running.                                                                         |
+| Sensor Monitor shows a sensor as offline        | No successful acquisition status has arrived recently                | Check that acquisition is enabled for both sensors and verify the configured camera IPs, ports, and PC network routes. Status is process-local and becomes stale after 30 seconds. |
+| Captured Images tab is empty                    | No supported image files were found in configured scan folders       | Check the sensor `image_dir` and `temporary_dir` values and copy/export captures there. HAIP `.img` raw files need a JPEG/PNG or other browser-readable export for preview.  |
+| `git push` rejected (non-fast-forward)        | Remote has commits you don't have locally                            | `git pull --rebase origin main`, resolve conflicts, then push                                                                                                                    |
+| Fused records always empty                      | Timestamps not within`time_tolerance_s`                            | Increase tolerance in`sites.yaml` or check sensor clock sync                                                                                                                     |
 
 ---
 
 ## Contributing
 
 1. Create a feature branch: `git checkout -b feature/your-feature`
-2. Make changes inside the relevant module (`fusion_platform/src/...`)
-3. Test locally: `python fusion_platform/main.py`
-4. Commit: `git commit -m "Description of change"`
-5. Push: `git push origin feature/your-feature`
-6. Open a Pull Request against `main`
-
----
-
-**Maintainer:** Meet2197
-**Repository:** [github.com/Meet2197/Data Fusion](https://github.com/Meet2197/Data Fusion)
+2. Make changes inside the relevant root module (`src/...`)
+3. Run the tests: `uv run python -m unittest discover -s tests -p "test_*.py"`
+4. Start the platform locally: `uv run python main.py`
+5. Commit: `git commit -m "Description of change"`
+6. Push: `git push origin feature/your-feature`
+7. Open a Pull Request against `main`
