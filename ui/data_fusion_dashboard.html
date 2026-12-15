@@ -40,6 +40,8 @@
     .dot.offline { background: var(--red); }
     .refresh { border: 1px solid #35516a; border-radius: 8px; padding: 8px 12px; background: #172633; color: var(--text); cursor: pointer; }
     .refresh:hover { border-color: var(--blue); }
+    .monitor-link { border: 1px solid #35516a; border-radius: 8px; padding: 8px 12px; background: #172633; color: var(--text); text-decoration: none; }
+    .monitor-link:hover { border-color: var(--blue); }
     .title-row { align-items: end; margin: 42px 0 24px; }
     .eyebrow { color: var(--blue); text-transform: uppercase; letter-spacing: .16em; font-size: 11px; font-weight: 700; }
     h1 { margin: 7px 0 5px; font-size: clamp(29px, 4vw, 43px); letter-spacing: -.04em; line-height: 1.1; }
@@ -132,6 +134,7 @@
       <div class="brand"><span class="brand-mark">DF</span><span>SoilRob <span aria-hidden="true">/</span> Data Fusion</span></div>
       <div class="top-actions">
         <span class="live-pill"><i id="connection-dot" class="dot"></i><span id="connection-label">Loading data</span></span>
+        <a class="monitor-link" href="/ui/sensor-monitor">Sensor Monitor</a>
         <button id="refresh" class="refresh" type="button">Refresh data</button>
       </div>
     </header>

@@ -7,6 +7,8 @@ import struct
 from datetime import datetime, timezone
 from pathlib import Path
 
+from src.adapters.sensor_status import update_status
+
 logger = logging.getLogger(__name__)
 
 IMAGE_CONTENT_TYPES = {"image/jpeg": ".jpg", "jpeg": ".jpg"}
@@ -60,7 +62,11 @@ class ThermalPoller(threading.Thread):
         self._offline = False
         self._failure_count = 0
 
-    def _read_spot_temperature(self) -> dict | None:
+    def _read_spot_temperature(
+        self,
+        timestamp_utc: float | None = None,
+        capture_id: str | None = None,
+    ) -> dict | None:
         if self.protocol == "modbus_tcp":
             return self._read_modbus_temperature()
 
@@ -97,8 +103,12 @@ class ThermalPoller(threading.Thread):
                 logger.info("[ThermalPoller:%s] camera connection restored", self.site_id)
             self._offline = False
             self._failure_count = 0
-            timestamp = datetime.now(timezone.utc).timestamp()
-            capture_id = f"{self.site_id}_{int(timestamp * 1000)}"
+            timestamp = (
+                float(timestamp_utc)
+                if timestamp_utc is not None
+                else datetime.now(timezone.utc).timestamp()
+            )
+            capture_id = capture_id or f"{self.site_id}_{int(timestamp * 1000)}"
             reading = {
                 "temp_f": temperature,
                 "timestamp_utc": timestamp,
@@ -167,7 +177,11 @@ class ThermalPoller(threading.Thread):
         raw = (registers[1] << 16) | registers[0]
         return struct.unpack(">f", struct.pack(">I", raw))[0]
 
-    def _read_modbus_temperature(self) -> dict | None:
+    def _read_modbus_temperature(
+        self,
+        timestamp_utc: float | None = None,
+        capture_id: str | None = None,
+    ) -> dict | None:
         from pymodbus.client import ModbusTcpClient
         from pymodbus.exceptions import ModbusException
 
@@ -227,14 +241,19 @@ class ThermalPoller(threading.Thread):
                 logger.info("[ThermalPoller:%s] camera connection restored", self.site_id)
             self._offline = False
             self._failure_count = 0
-            timestamp = datetime.now(timezone.utc).timestamp()
+            timestamp = (
+                float(timestamp_utc)
+                if timestamp_utc is not None
+                else datetime.now(timezone.utc).timestamp()
+            )
+            capture_id = capture_id or f"{self.site_id}_{int(timestamp * 1000)}"
             return {
                 "thermal_temperature": spot,
                 "box1_min_c": box_min,
                 "box1_max_c": box_max,
                 "box1_avg_c": box_avg,
                 "timestamp_utc": timestamp,
-                "capture_id": f"{self.site_id}_{int(timestamp * 1000)}",
+                "capture_id": capture_id,
             }
         except (ModbusException, OSError, TypeError, ValueError, struct.error) as exc:
             self._record_failure(f"Modbus request failed for {self.ip}:{self.port}: {exc}")
@@ -265,3 +284,35 @@ class ThermalPoller(threading.Thread):
 
     def stop(self):
         self._stop_event.set()
+
+    def acquire(
+        self,
+        timestamp_utc: float,
+        capture_id: str,
+    ) -> dict | None:
+        """Acquire one reading using the coordinator's shared timestamp."""
+        if self.protocol == "modbus_tcp":
+            reading = self._read_modbus_temperature(timestamp_utc, capture_id)
+        else:
+            reading = self._read_spot_temperature(timestamp_utc, capture_id)
+        if reading:
+            update_status(
+                self.site_id,
+                "thermal",
+                connected=True,
+                working=True,
+                taking_data=False,
+                last_capture_timestamp=timestamp_utc,
+                detail="Thermal reading captured",
+            )
+            self.callback(self.site_id, reading)
+        else:
+            update_status(
+                self.site_id,
+                "thermal",
+                connected=not self._offline,
+                working=False,
+                taking_data=False,
+                detail="Thermal acquisition failed",
+            )
+        return reading

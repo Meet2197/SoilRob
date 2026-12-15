@@ -12,6 +12,7 @@ from src.semantic.alignment import harmonize
 
 
 logger = logging.getLogger(__name__)
+BASE_DIR = Path(__file__).resolve().parents[2]
 
 FUSED_CSV_COLUMNS = (
     "site_id",
@@ -144,8 +145,16 @@ class FusionEngine:
         sensor_cfg = site_cfg.get(sensor_type, {})
         temp_dir = Path(sensor_cfg.get("temporary_dir", f"data/{sensor_type}_temp/{site_id}"))
         eval_dir = Path(sensor_cfg.get("evaluation_dir", f"data/{sensor_type}_evaluation/{site_id}"))
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        eval_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        except (OSError, PermissionError):
+            temp_dir = BASE_DIR / "data" / f"{sensor_type}_temp" / site_id
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            eval_dir.mkdir(parents=True, exist_ok=True)
+        except (OSError, PermissionError):
+            eval_dir = BASE_DIR / "data" / f"{sensor_type}_evaluation" / site_id
+            eval_dir.mkdir(parents=True, exist_ok=True)
         return temp_dir, eval_dir
 
     def _image_dir(self, site_id: str, sensor_type: str) -> Path:
@@ -154,7 +163,11 @@ class FusionEngine:
         image_dir = Path(
             sensor_cfg.get("image_dir", f"data/images/{site_id}/{sensor_type}")
         )
-        image_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            image_dir.mkdir(parents=True, exist_ok=True)
+        except (OSError, PermissionError):
+            image_dir = BASE_DIR / "data" / "images" / site_id / sensor_type
+            image_dir.mkdir(parents=True, exist_ok=True)
         return image_dir
 
     def _persist_sensor_image(self, site_id: str, sensor_type: str, raw: dict) -> None:
@@ -388,13 +401,19 @@ class FusionEngine:
         reserved_hsi_ids = set()
         for thermal_id, hsi_id in configured_overrides.items():
             if thermal_id not in thermal_by_id:
-                raise ValueError(
-                    f"Fusion pair override references missing thermal record: {thermal_id}"
+                logger.warning(
+                    "[%s] Ignoring pair override because thermal record is missing: %s",
+                    site_id,
+                    thermal_id,
                 )
+                continue
             if hsi_id not in hsi_by_id:
-                raise ValueError(
-                    f"Fusion pair override references missing HSI record: {hsi_id}"
+                logger.warning(
+                    "[%s] Ignoring pair override because HSI record is missing: %s",
+                    site_id,
+                    hsi_id,
                 )
+                continue
             if hsi_id in reserved_hsi_ids:
                 raise ValueError(
                     f"Fusion pair override reuses HSI record: {hsi_id}"

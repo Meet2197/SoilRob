@@ -178,6 +178,34 @@ class ThermalModbusTests(unittest.TestCase):
             self.assertEqual(image_path.read_bytes(), image_bytes)
             self.assertEqual(get.call_count, 2)
 
+    def test_acquire_accepts_shared_synchronized_timestamp(self):
+        class Response:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"valueT": 70.7, "valueValid": "="}
+
+        received = []
+        poller = ThermalPoller(
+            "site_A",
+            "camera",
+            80,
+            1,
+            callback=lambda site_id, reading: received.append((site_id, reading)),
+            validity_field="valueValid",
+        )
+
+        with patch(
+            "src.adapters.thermal_adapter.requests.get",
+            return_value=Response(),
+        ):
+            reading = poller.acquire(1796290000.123, "site_A_shared_capture")
+
+        self.assertEqual(reading["timestamp_utc"], 1796290000.123)
+        self.assertEqual(reading["capture_id"], "site_A_shared_capture")
+        self.assertEqual(received[0][1], reading)
+
     def test_http_skips_invalid_flir_spot_readings(self):
         class Response:
             def raise_for_status(self):

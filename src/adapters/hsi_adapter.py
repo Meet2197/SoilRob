@@ -10,6 +10,8 @@ import socket
 import logging
 from datetime import datetime, timezone
 
+from src.adapters.sensor_status import update_status
+
 logger = logging.getLogger(__name__)
 
 
@@ -156,12 +158,9 @@ class HSIPoller(threading.Thread):
                 conn.close()
 
     def run(self):
-        settings_applied = self._set_gain_exposure()
-        serial = self._get_serial_number()
-        if serial is None:
-            self._mark_offline("serial number could not be read")
-        else:
-            self._mark_online()
+        settings_applied = self.prepare()
+        serial = getattr(self, "_serial_number", None)
+        if serial is not None:
             logger.info(
                 f"[HSIPoller:{self.site_id}] connected, serial={serial}"
                 f" (settings={'applied' if settings_applied else 'not applied'})"
@@ -204,3 +203,56 @@ class HSIPoller(threading.Thread):
 
     def stop(self):
         self._stop_event.set()
+
+    def prepare(self) -> bool:
+        settings_applied = self._set_gain_exposure()
+        serial = self._get_serial_number()
+        self._serial_number = serial
+        if serial is None:
+            self._mark_offline("serial number could not be read")
+        else:
+            self._mark_online()
+        return settings_applied
+
+    def acquire(
+        self,
+        timestamp_utc: float,
+        capture_id: str,
+    ) -> dict | None:
+        """Trigger one HSI capture using the coordinator's shared timestamp."""
+        serial = getattr(self, "_serial_number", None)
+        if serial is None:
+            serial = self._get_serial_number()
+            self._serial_number = serial
+
+        if not self._trigger_hsi_image(capture_id):
+            self._mark_offline("trigger request timed out or was rejected")
+            update_status(
+                self.site_id,
+                "hsi",
+                connected=not self._offline,
+                working=False,
+                taking_data=False,
+                detail="HSI trigger failed",
+            )
+            return None
+
+        self._mark_online()
+        reading = {
+            "gain": self.gain,
+            "exposure_us": self.exposure_us,
+            "serial_number": serial,
+            "capture_id": capture_id,
+            "timestamp_utc": float(timestamp_utc),
+        }
+        update_status(
+            self.site_id,
+            "hsi",
+            connected=True,
+            working=True,
+            taking_data=False,
+            last_capture_timestamp=timestamp_utc,
+            detail="HSI capture triggered",
+        )
+        self.callback(self.site_id, reading)
+        return reading

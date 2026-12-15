@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sensor Monitor | SoilRob</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1118;
+      --panel: #131d27;
+      --panel-2: #192633;
+      --line: #293946;
+      --text: #edf5f9;
+      --muted: #98aabd;
+      --green: #56d49a;
+      --amber: #f2bd62;
+      --red: #ff7d79;
+      --blue: #67b7f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 80% -10%, #183449 0, transparent 34%), var(--bg);
+      color: var(--text);
+      font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+    }
+    button { font: inherit; }
+    .shell { max-width: 1380px; margin: auto; padding: 24px clamp(16px, 3vw, 40px) 48px; }
+    .topbar, .title-row, .tabs, .card-head, .gallery-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .11em; }
+    .brand-mark { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid #3a607e; border-radius: 9px; color: var(--blue); font-weight: 800; }
+    .actions { display: flex; gap: 8px; }
+    .action-link, .refresh {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 12px;
+      background: var(--panel);
+      color: var(--text);
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .title-row { align-items: end; margin: 34px 0 20px; }
+    h1 { margin: 4px 0 5px; font-size: clamp(28px, 4vw, 42px); letter-spacing: -.04em; }
+    .subtitle { margin: 0; color: var(--muted); }
+    .eyebrow { color: var(--blue); text-transform: uppercase; letter-spacing: .15em; font-size: 11px; font-weight: 700; }
+    .timestamp { color: var(--muted); font-size: 12px; text-align: right; }
+    .timestamp strong { display: block; color: var(--text); }
+    .tabs { justify-content: flex-start; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+    .tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 11px 14px; cursor: pointer; }
+    .tab.active { color: var(--text); border-bottom-color: var(--blue); }
+    .tab-view { display: none; }
+    .tab-view.active { display: block; }
+    .sensor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .sensor-card {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: linear-gradient(145deg, var(--panel-2), var(--panel));
+      padding: 18px;
+      min-height: 235px;
+      position: relative;
+      overflow: hidden;
+    }
+    .sensor-card.acquiring::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border: 2px solid rgba(86, 212, 154, .45);
+      border-radius: 14px;
+      animation: pulse 1.2s infinite;
+      pointer-events: none;
+    }
+    @keyframes pulse { 50% { opacity: .15; } }
+    .card-head { align-items: flex-start; }
+    .sensor-name { font-size: 19px; font-weight: 700; }
+    .sensor-site { color: var(--muted); font-size: 12px; }
+    .status-pill { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 999px; padding: 5px 9px; color: var(--muted); font-size: 11px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+    .dot.connected { background: var(--green); box-shadow: 0 0 10px #56d49a66; }
+    .dot.working { background: var(--blue); }
+    .indicator-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 22px; }
+    .indicator { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #101923; }
+    .indicator-label { color: var(--muted); font-size: 11px; }
+    .indicator-value { margin-top: 5px; font-size: 17px; font-weight: 700; }
+    .indicator-value.live { color: var(--green); }
+    .indicator-value.waiting { color: var(--amber); }
+    .detail { margin-top: 16px; color: var(--muted); min-height: 32px; font-size: 12px; }
+    .gallery-head { margin-bottom: 12px; }
+    .gallery-controls { display: flex; gap: 8px; }
+    select { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); color: var(--text); }
+    .gallery { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .image-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; cursor: pointer; }
+    .image-card.selected { border-color: var(--blue); box-shadow: 0 0 0 2px #67b7f722; }
+    .image-card img { width: 100%; height: 180px; object-fit: cover; display: block; background: #0a0f14; }
+    .image-meta { padding: 9px 10px; }
+    .image-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .image-kind { color: var(--muted); font-size: 10px; text-transform: uppercase; margin-top: 3px; }
+    .empty { border: 1px dashed var(--line); border-radius: 10px; padding: 34px; color: var(--muted); text-align: center; }
+    .detail-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .table-panel { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 11px 13px; border-bottom: 1px solid #21303d; text-align: left; }
+    th { color: var(--muted); font-size: 11px; }
+    td { font-size: 12px; }
+    tr:last-child td { border-bottom: 0; }
+    .mono { font-family: Consolas, monospace; }
+    .preview-modal { display: none; position: fixed; inset: 0; z-index: 20; background: #05080cd9; place-items: center; padding: 24px; }
+    .preview-modal.open { display: grid; }
+    .preview-box { max-width: 1000px; width: 100%; max-height: 90vh; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+    .preview-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; }
+    .preview-box img { width: 100%; max-height: calc(90vh - 55px); object-fit: contain; display: block; background: #05080c; }
+    .close { border: 1px solid var(--line); border-radius: 7px; background: #172431; color: var(--text); padding: 6px 9px; cursor: pointer; }
+    @media (max-width: 900px) {
+      .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .detail-panel { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 620px) {
+      .sensor-grid { grid-template-columns: 1fr; }
+      .indicator-row { grid-template-columns: 1fr; }
+      .gallery { grid-template-columns: 1fr; }
+      .title-row { align-items: flex-start; flex-direction: column; }
+      .timestamp { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">SM</span><span>SoilRob / Sensor Monitor</span></div>
+      <div class="actions">
+        <a class="action-link" href="/ui/dashboard">Trial Dashboard</a>
+        <button class="refresh" id="refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <section class="title-row">
+      <div>
+        <div class="eyebrow">Live hardware monitor</div>
+        <h1>Thermal + HSI status</h1>
+        <p class="subtitle">PC connection, acquisition activity, synchronization, and captured images.</p>
+      </div>
+      <div class="timestamp">Last update<strong id="updated-at">Loading...</strong></div>
+    </section>
+
+    <nav class="tabs" aria-label="Sensor monitor sections">
+      <button class="tab active" type="button" data-tab="live">Live Sensors</button>
+      <button class="tab" type="button" data-tab="images">Captured Images</button>
+      <button class="tab" type="button" data-tab="details">Sensor Details</button>
+    </nav>
+
+    <section class="tab-view active" id="live-view">
+      <div class="sensor-grid" id="sensor-grid"></div>
+    </section>
+
+    <section class="tab-view" id="images-view">
+      <div class="gallery-head">
+        <h2>Captured image gallery</h2>
+        <div class="gallery-controls">
+          <select id="image-filter">
+            <option value="all">All sensors</option>
+            <option value="thermal">Thermal</option>
+            <option value="hsi">HSI</option>
+          </select>
+        </div>
+      </div>
+      <div class="gallery" id="gallery"></div>
+    </section>
+
+    <section class="tab-view" id="details-view">
+      <div class="detail-panel" id="detail-panel"></div>
+    </section>
+  </main>
+
+  <div class="preview-modal" id="preview-modal" role="dialog" aria-modal="true">
+    <div class="preview-box">
+      <div class="preview-head"><strong id="preview-name">Image</strong><button class="close" id="close-preview" type="button">Close</button></div>
+      <img id="preview-image" alt="Selected sensor capture">
+    </div>
+  </div>
+
+  <script>
+    let monitorData = null;
+    let selectedImage = null;
+
+    const tabs = document.querySelectorAll('.tab');
+    tabs.forEach(tab => tab.addEventListener('click', () => {
+      tabs.forEach(item => item.classList.remove('active'));
+      tab.classList.add('active');
+      document.querySelectorAll('.tab-view').forEach(view => view.classList.remove('active'));
+      document.getElementById(`${tab.dataset.tab}-view`).classList.add('active');
+    }));
+
+    function fmtTime(timestamp) {
+      if (!timestamp) return 'Never';
+      return new Date(timestamp * 1000).toLocaleString();
+    }
+
+    async function refreshMonitor() {
+      try {
+        const response = await fetch('/api/sensor-monitor/data', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        monitorData = await response.json();
+        renderMonitor();
+      } catch (error) {
+        document.getElementById('sensor-grid').innerHTML =
+          '<div class="empty">Unable to load sensor status: ' + error.message + '</div>';
+      }
+    }
+
+    function renderMonitor() {
+      const sensors = monitorData.sensors || [];
+      const interval = monitorData.interval_s || 10;
+      document.getElementById('updated-at').textContent =
+        new Date(monitorData.generated_at).toLocaleString();
+
+      const grid = document.getElementById('sensor-grid');
+      const rows = [];
+      for (const sensorType of ['thermal', 'hsi']) {
+        const sensor = sensors.find(item => item.sensor_type === sensorType) || {
+          sensor_type: sensorType,
+          site_id: 'No site',
+          connected: false,
+          working: false,
+          taking_data: false,
+          capture_count: 0,
+          detail: 'No live status received',
+          last_capture_timestamp: null
+        };
+        const label = sensorType === 'thermal' ? 'Thermal FLIR' : 'Hyperspectral HSI';
+        const name = sensor.connected ? 'Connected' : 'Disconnected';
+        rows.push(`
+          <article class="sensor-card ${sensor.taking_data ? 'acquiring' : ''}">
+            <div class="card-head">
+              <div>
+                <div class="sensor-name">${label}</div>
+                <div class="sensor-site">${sensor.site_id || 'Unknown site'} · ${interval}s cycle</div>
+              </div>
+              <span class="status-pill"><i class="dot ${sensor.connected ? 'connected' : ''}"></i>${name}</span>
+            </div>
+            <div class="indicator-row">
+              <div class="indicator">
+                <div class="indicator-label">PC connection</div>
+                <div class="indicator-value ${sensor.connected ? 'live' : 'waiting'}">${sensor.connected ? 'LIVE' : 'OFFLINE'}</div>
+              </div>
+              <div class="indicator">
+                <div class="indicator-label">Sensor working</div>
+                <div class="indicator-value ${sensor.working ? 'live' : 'waiting'}">${sensor.working ? 'WORKING' : 'STOPPED'}</div>
+              </div>
+              <div class="indicator">
+                <div class="indicator-label">Taking data</div>
+                <div class="indicator-value ${sensor.taking_data ? 'live' : 'waiting'}">${sensor.taking_data ? 'TAKING DATA' : 'WAITING'}</div>
+              </div>
+            </div>
+            <div class="detail">
+              Captures: ${sensor.capture_count || 0}<br>
+              Last capture: ${fmtTime(sensor.last_capture_timestamp)}<br>
+              ${sensor.detail || ''}
+            </div>
+          </article>
+        `);
+      }
+      grid.innerHTML = rows.join('');
+      renderGallery();
+      renderDetails();
+    }
+
+    function renderGallery() {
+      const filter = document.getElementById('image-filter').value;
+      const images = (monitorData.images || []).filter(image =>
+        filter === 'all' || image.sensor_type === filter
+      );
+      const gallery = document.getElementById('gallery');
+      if (!images.length) {
+        gallery.innerHTML = '<div class="empty">No selectable sensor images have been collected yet.</div>';
+        return;
+      }
+      gallery.innerHTML = images.map((image, index) => `
+        <article class="image-card ${selectedImage === image.url ? 'selected' : ''}" data-index="${index}">
+          <img src="${image.url}" alt="${image.filename}" loading="lazy">
+          <div class="image-meta">
+            <div class="image-name">${image.filename}</div>
+            <div class="image-kind">${image.sensor_type} · ${image.modified_at ? new Date(image.modified_at).toLocaleString() : ''}</div>
+          </div>
+        </article>
+      `).join('');
+      gallery.querySelectorAll('.image-card').forEach(card => {
+        card.addEventListener('click', () => {
+          const index = Number(card.dataset.index);
+          const image = images[index];
+          selectedImage = image.url;
+          document.querySelectorAll('.image-card').forEach(item => item.classList.remove('selected'));
+          card.classList.add('selected');
+          document.getElementById('preview-name').textContent =
+            `${image.sensor_type.toUpperCase()} · ${image.filename}`;
+          document.getElementById('preview-image').src = image.url;
+          document.getElementById('preview-modal').classList.add('open');
+        });
+      });
+    }
+
+    function renderDetails() {
+      const panel = document.getElementById('detail-panel');
+      const sensors = monitorData.sensors || [];
+      panel.innerHTML = ['thermal', 'hsi'].map(type => {
+        const sensor = sensors.find(item => item.sensor_type === type);
+        if (!sensor) return '';
+        return `
+          <div class="table-panel">
+            <table>
+              <thead><tr><th colspan="2">${type === 'thermal' ? 'Thermal FLIR' : 'HSI Sensor'} details</th></tr></thead>
+              <tbody>
+                <tr><td>Site</td><td>${sensor.site_id}</td></tr>
+                <tr><td>Connected</td><td>${sensor.connected ? 'Yes' : 'No'}</td></tr>
+                <tr><td>Working</td><td>${sensor.working ? 'Yes' : 'No'}</td></tr>
+                <tr><td>Taking data</td><td>${sensor.taking_data ? 'Yes' : 'No'}</td></tr>
+                <tr><td>Capture count</td><td>${sensor.capture_count || 0}</td></tr>
+                <tr><td>Last capture</td><td class="mono">${fmtTime(sensor.last_capture_timestamp)}</td></tr>
+                <tr><td>Last status update</td><td class="mono">${fmtTime(sensor.updated_at)}</td></tr>
+                <tr><td>Detail</td><td>${sensor.detail || ''}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        `;
+      }).join('');
+    }
+
+    document.getElementById('refresh').addEventListener('click', refreshMonitor);
+    document.getElementById('image-filter').addEventListener('change', renderGallery);
+    document.getElementById('close-preview').addEventListener('click', () => {
+      document.getElementById('preview-modal').classList.remove('open');
+    });
+    document.getElementById('preview-modal').addEventListener('click', event => {
+      if (event.target.id === 'preview-modal') event.target.classList.remove('open');
+    });
+
+    refreshMonitor();
+    setInterval(refreshMonitor, 2000);
+  </script>
+</body>
+</html>

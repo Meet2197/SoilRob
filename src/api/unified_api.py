@@ -11,6 +11,7 @@ import yaml
 
 from src.fusion.fusion_engine import FusionEngine
 from src.ui.haip_dashboard import scheduler
+from src.adapters.sensor_status import get_statuses
 
 
 # ============================================================
@@ -94,6 +95,7 @@ def json_safe(value: Any) -> Any:
 
 UI_PATH = Path(__file__).resolve().parents[2] / "ui" / "haip_dashboard.html"
 DASHBOARD_PATH = Path(__file__).resolve().parents[2] / "ui" / "data_fusion_dashboard.html"
+SENSOR_MONITOR_PATH = Path(__file__).resolve().parents[2] / "ui" / "sensor_monitor_dashboard.html"
 BASE_DIR = Path(__file__).resolve().parents[2]
 CONFIG_PATH = BASE_DIR / "config" / "sites.yaml"
 
@@ -434,6 +436,106 @@ def data_fusion_dashboard_data():
         if not isinstance(config, dict):
             raise HTTPException(status_code=500, detail="Dashboard configuration must be a YAML mapping")
     return _build_dashboard_data(config, engine, BASE_DIR)
+
+
+@app.get("/ui/sensor-monitor", response_class=FileResponse)
+def sensor_monitor_dashboard():
+    if not SENSOR_MONITOR_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Sensor monitor dashboard not found")
+    return FileResponse(SENSOR_MONITOR_PATH)
+
+
+def _sensor_image_directories(config: dict) -> list[tuple[str, Path]]:
+    directories: list[tuple[str, Path]] = []
+    for site_id, site_cfg in config.get("sites", {}).items():
+        for sensor_type in ("thermal", "hsi"):
+            sensor_cfg = site_cfg.get(sensor_type, {})
+            for key in ("image_dir", "temporary_dir"):
+                configured = sensor_cfg.get(key)
+                if configured:
+                    directories.append((sensor_type, Path(configured)))
+    directories.extend([
+        ("thermal", BASE_DIR / "data" / "thermal_temp"),
+        ("hsi", BASE_DIR / "data" / "hsi_temp"),
+        ("hsi", BASE_DIR / "data" / "haip_ui"),
+        ("thermal", BASE_DIR / "data" / "thermal_evaluation"),
+    ])
+    return directories
+
+
+@app.get("/api/sensor-monitor/data")
+def sensor_monitor_data():
+    if engine is not None:
+        config = engine.config
+    else:
+        if not CONFIG_PATH.is_file():
+            return {"status": "ok", "sensors": get_statuses(), "images": []}
+        with CONFIG_PATH.open("r", encoding="utf-8") as file:
+            config = yaml.safe_load(file)
+
+    images: list[dict[str, Any]] = []
+    allowed_extensions = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
+    seen: set[str] = set()
+    for sensor_type, directory in _sensor_image_directories(config):
+        if not directory.exists():
+            continue
+        for image_path in sorted(
+            directory.rglob("*"),
+            key=lambda path: path.stat().st_mtime if path.is_file() else 0,
+            reverse=True,
+        ):
+            if not image_path.is_file() or image_path.suffix.lower() not in allowed_extensions:
+                continue
+            absolute = str(image_path.resolve())
+            if absolute in seen:
+                continue
+            seen.add(absolute)
+            relative_name = image_path.name
+            try:
+                modified = datetime.fromtimestamp(
+                    image_path.stat().st_mtime,
+                    timezone.utc,
+                ).isoformat()
+            except OSError:
+                modified = None
+            images.append({
+                "sensor_type": sensor_type,
+                "filename": relative_name,
+                "path": str(image_path),
+                "url": f"/api/sensor-monitor/image/{sensor_type}/{relative_name}",
+                "modified_at": modified,
+            })
+
+    return {
+        "status": "ok",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "interval_s": float(config.get("fusion", {}).get("acquisition_interval_s", 10.0)),
+        "sensors": get_statuses(),
+        "images": images[:200],
+    }
+
+
+@app.get("/api/sensor-monitor/image/{sensor_type}/{filename}")
+def sensor_monitor_image(sensor_type: str, filename: str):
+    if sensor_type not in {"thermal", "hsi"}:
+        raise HTTPException(status_code=404, detail="Unknown sensor type")
+
+    if engine is not None:
+        config = engine.config
+    elif CONFIG_PATH.is_file():
+        with CONFIG_PATH.open("r", encoding="utf-8") as file:
+            config = yaml.safe_load(file)
+    else:
+        config = {}
+
+    for configured_sensor, directory in _sensor_image_directories(config):
+        if configured_sensor != sensor_type or not directory.exists():
+            continue
+        candidate = directory.rglob(filename)
+        for image_path in candidate:
+            if image_path.is_file():
+                return FileResponse(image_path)
+    raise HTTPException(status_code=404, detail="Image not found")
 
 
 @app.get("/ui/haip", response_class=FileResponse)

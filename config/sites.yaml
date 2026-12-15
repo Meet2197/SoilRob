@@ -110,6 +110,8 @@ sites:
 
 
 fusion:
+  synchronized_acquisition: true
+  acquisition_interval_s: 10.0
   time_tolerance_s: 1.0
   unmatched_timeout_s: 3.0
   pair_override_max_delta_s: 35.0

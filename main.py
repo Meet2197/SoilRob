@@ -7,6 +7,7 @@ import yaml
 from src.fusion.fusion_engine import FusionEngine
 from src.adapters.thermal_adapter import ThermalPoller
 from src.adapters.hsi_adapter import HSIPoller
+from src.adapters.synchronized_acquisition import SynchronizedAcquisitionPoller
 import src.api.unified_api as unified_api
 
 # ============================================================
@@ -96,6 +97,9 @@ def start_pollers(config: dict, engine: FusionEngine) -> list:
 
         thermal_cfg = site_cfg.get("thermal")
 
+        thermal_poller = None
+        hsi_poller = None
+
         if thermal_cfg:
             if not thermal_cfg.get("acquisition_enabled", True):
                 logger.info("[%s] Thermal acquisition disabled.", site_id)
@@ -141,9 +145,6 @@ def start_pollers(config: dict, engine: FusionEngine) -> list:
                 image_timeout_s=thermal_cfg.get("image_request_timeout_s", 10.0),
             )
 
-            thermal_poller.start()
-            pollers.append(thermal_poller)
-
             logger.info(
                 "[%s] Thermal poller started.",
                 site_id,
@@ -184,9 +185,6 @@ def start_pollers(config: dict, engine: FusionEngine) -> list:
                 interval_s=hsi_cfg.get("acquisition_interval_s", 10.0),
             )
 
-            hsi_poller.start()
-            pollers.append(hsi_poller)
-
             logger.info(
                 "[%s] HSI poller started.",
                 site_id,
@@ -197,6 +195,49 @@ def start_pollers(config: dict, engine: FusionEngine) -> list:
                 "[%s] No HSI configuration found.",
                 site_id,
             )
+
+        synchronized_acquisition = bool(
+            config["fusion"].get("synchronized_acquisition", True)
+        )
+
+        if thermal_poller and hsi_poller and synchronized_acquisition:
+            shared_interval = float(
+                config["fusion"].get(
+                    "acquisition_interval_s",
+                    thermal_cfg.get("acquisition_interval_s", 10.0),
+                )
+            )
+            hsi_interval = float(hsi_cfg.get("acquisition_interval_s", shared_interval))
+            thermal_interval = float(
+                thermal_cfg.get("acquisition_interval_s", shared_interval)
+            )
+            if hsi_interval != shared_interval or thermal_interval != shared_interval:
+                logger.info(
+                    "[%s] Sensor intervals differ; using synchronized interval %.3f s",
+                    site_id,
+                    shared_interval,
+                )
+
+            synchronized_poller = SynchronizedAcquisitionPoller(
+                site_id,
+                thermal_poller,
+                hsi_poller,
+                shared_interval,
+            )
+            synchronized_poller.start()
+            pollers.append(synchronized_poller)
+            logger.info(
+                "[%s] Thermal and HSI synchronized at %.3f s",
+                site_id,
+                shared_interval,
+            )
+        else:
+            if thermal_poller:
+                thermal_poller.start()
+                pollers.append(thermal_poller)
+            if hsi_poller:
+                hsi_poller.start()
+                pollers.append(hsi_poller)
 
     return pollers
 
